@@ -117,11 +117,12 @@ has a symptom table.
 | File | Contents |
 | --- | --- |
 | [project-setup.md](references/project-setup.md) | Project file, manifest, package versions, referencing SSMS assemblies, version handling, what belongs in the VSIX |
-| [commands-and-menus.md](references/commands-and-menus.md) | `.vsct` structure, menu and context-menu locations in SSMS, visibility, shortcuts, icons, package loading |
+| [commands-and-menus.md](references/commands-and-menus.md) | `.vsct` structure, menu, context-menu and SQL Editor toolbar locations in SSMS, visibility, shortcuts, icons, package loading |
 | [object-explorer.md](references/object-explorer.md) | Context-menu injection, reading the selected node, node kinds, connections |
-| [query-editor.md](references/query-editor.md) | Active connection, reading and writing script text, new query windows, executing, results grid, own database connections |
-| [tool-windows-and-options.md](references/tool-windows-and-options.md) | Tool windows, theming, options pages, storing settings |
-| [build-install-debug.md](references/build-install-debug.md) | Installing, uninstalling, where extensions live, logs, attaching a debugger, CI and releases, troubleshooting table |
+| [query-editor.md](references/query-editor.md) | Active connection, reading and writing script text, new query windows, executing, the end-of-run event, results grid and its temporary file, own database connections |
+| [tool-windows-and-options.md](references/tool-windows-and-options.md) | Tool windows (including close vs auto-hide), theming, options pages, storing settings |
+| [build-install-debug.md](references/build-install-debug.md) | Installing, uninstalling, recovering when SSMS will not start, where extensions live, logs, attaching a debugger, CI and releases, troubleshooting table |
+| [command-line.md](references/command-line.md) | Every `SSMS.exe` switch: connecting from the command line, `-log`, `-updateConfiguration`, what is rejected (`/safemode`) |
 | [legacy-versions.md](references/legacy-versions.md) | SSMS 21, and the 32-bit versions 18-20: what differs and how to support several versions |
 
 ## Working with SSMS internals

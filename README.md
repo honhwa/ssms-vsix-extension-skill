@@ -19,9 +19,10 @@ skills/ssms-extension/
 │   ├── project-setup.md          Project file, manifest, SSMS assembly references
 │   ├── commands-and-menus.md     .vsct command tables, menu locations, shortcuts
 │   ├── object-explorer.md        Context-menu items, reading the selected node
-│   ├── query-editor.md           Connections, script text, new windows, execution
+│   ├── query-editor.md           Connections, script text, new windows, execution, results
 │   ├── tool-windows-and-options.md
 │   ├── build-install-debug.md    Install, logs, debugging, troubleshooting table, CI
+│   ├── command-line.md           SSMS.exe switches
 │   └── legacy-versions.md        SSMS 21 and the 32-bit versions 18-20
 ├── scripts/
 │   ├── new-extension.ps1         Creates a project from the template

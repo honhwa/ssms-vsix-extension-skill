@@ -149,6 +149,32 @@ symbols yourself. These values are undocumented and are the ones used by current
 </Group>
 ```
 
+**The SQL Editor toolbar** (the one with Execute and Results to Grid, shown while a query window
+is active) is in the same GUID. These values come from SSMS 22's own command table (decompiled
+from `SQLEditors.dll` with `VSCT.exe`):
+
+```xml
+<GuidSymbol name="guidSqlEditorMenus" value="{33F13AC3-80BB-4ECB-85BC-225435603A5E}">
+  <IDSymbol name="IDM_SQLWB_TOOL_QUERY" value="0x0001" />         <!-- SQL Editor toolbar -->
+  <IDSymbol name="IDG_SQLWB_SQL_EXEC_RESULTS" value="0x0063" />   <!-- Results to Text / Grid / File -->
+</GuidSymbol>
+```
+
+The toolbar's groups, in order of priority: connection (`0x0100`), available databases
+(`0x0200`), execute/debug/cancel/parse (`0x0300`), options (`0x0400`), results target (`0x0500`),
+comment (`0x0600`), indent (`0x0700`), template parameters (`0x0800`). To put a button right
+after Results to File, give it a group of its own on the toolbar with a priority just above the
+results group:
+
+```xml
+<Group guid="guidCommandSet" id="SqlEditorToolbarGroup" priority="0x0510">
+  <Parent guid="guidSqlEditorMenus" id="IDM_SQLWB_TOOL_QUERY" />
+</Group>
+```
+
+Parenting the button to `IDG_SQLWB_SQL_EXEC_RESULTS` itself also works, but that group is placed
+in the Query > Results To submenu too, so the button would appear there as well.
+
 **Object Explorer's right-click menu cannot be reached from the `.vsct` file.** SSMS builds it at
 runtime. See [object-explorer.md](object-explorer.md).
 
@@ -164,7 +190,8 @@ A button has exactly one `<Parent>`. To show the same command in a second place,
 ```
 
 A toolbar of the extension's own is a `<Menu type="Toolbar">` with groups and buttons below it;
-users show it through View > Toolbars.
+users show it through View > Toolbars. For one or two buttons that act on the query window, the
+SQL Editor toolbar above is the better place.
 
 A top-level menu next to Tools is possible (`<Menu>` with a group parented to
 `guid="guidSHLMainMenu" id="IDG_VS_MM_TOOLSADDINS"`), but a submenu under Tools is the

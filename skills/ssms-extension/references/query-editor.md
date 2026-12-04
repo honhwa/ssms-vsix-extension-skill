@@ -162,9 +162,13 @@ dte.ExecuteCommand("Query.Execute");
 ```
 
 runs the active query window as F5 does: the selection if there is one, otherwise the whole
-script. It returns immediately; execution continues asynchronously and there is no public
-completion event. To run a specific statement, select it first (`TextSelection.MoveToLineAndOffset`
-with the extend flag), execute, and restore the selection.
+script. It throws a `COMException` ("Command "Query.Execute" is not available") when the active
+document is not a connected query window, or one that has only just connected; activate the
+document and retry after a moment. It returns immediately; execution continues asynchronously
+and there is no public completion event (for the internal one, see
+[Knowing when a run has finished](#knowing-when-a-run-has-finished)).
+To run a specific statement, select it first (`TextSelection.MoveToLineAndOffset` with the extend
+flag), execute, and restore the selection.
 
 Executing on the user's behalf can change or destroy data. Do it only as the direct, obvious
 result of a command the user invoked, never as a side effect, and ask for confirmation when the
@@ -201,8 +205,103 @@ Before building on this:
    instead of copying member names from another extension.
 3. Resolve every member defensively, cache the `MemberInfo` objects, and when one is missing
    disable the feature with a logged message naming the member.
-4. Consider whether the feature can be done without the grid: rerunning the query on the
-   extension's own connection is slower but uses only stable APIs.
+4. Read only what SSMS has already produced. Do not "work around" the grid by running the user's
+   query again on the extension's own connection: that doubles the load on the server, returns
+   different rows for anything non-repeatable (`NEWID()`, `GETDATE()`, data changed in between),
+   and re-executes any side effects (`INSERT`, `UPDATE`, `EXEC` of a procedure). Rerunning is only
+   acceptable for a feature the user invokes explicitly as "run this again", on a statement the
+   extension has checked is a plain `SELECT`.
+
+### Knowing when a run has finished
+
+`dte.Events.CommandEvents` tells you that `Query.Execute` was invoked, not that it finished, and
+the grid is empty or partial until it has. The completion event is internal (SSMS 22, in
+`SQLEditors.dll`):
+
+| Step | Member (all non-public) |
+| --- | --- |
+| Query window view | `SqlScriptEditorControl` (public type; the document's `VSFPROPID_DocView`) |
+| Its results control | private field `m_sqlResultsControl`, type `DisplaySQLResultsControl` |
+| End-of-run event | `DisplaySQLResultsControl.ScriptExecutionCompleted`, of the internal delegate type `ScriptExecutionCompletedEventHandler(object, ScriptExecutionCompletedEventArgs)` |
+| Outcome | `ScriptExecutionCompletedEventArgs.ExecutionResult`, a `[Flags]` enum: `Success` = 1, `Failure` = 2, `Cancel` = 4, `Timeout` = 8, `Halted` = 16 |
+
+`m_sqlResultsControl` is already set when a query window opens, so a window can be hooked before
+its first run. The delegate and argument types are internal, so subscribe by reflection with a
+handler that takes the base types; `Delegate.CreateDelegate` accepts it because the parameters are
+contravariant:
+
+```csharp
+// handler: void OnScriptExecutionCompleted(object sender, EventArgs e)
+var field = control.GetType().GetField("m_sqlResultsControl", BindingFlags.Instance | BindingFlags.NonPublic);
+object? results = field?.GetValue(control);
+EventInfo? completed = results?.GetType().GetEvent("ScriptExecutionCompleted",
+    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+MethodInfo? add = completed?.GetAddMethod(nonPublic: true);
+if (add == null) { Log.Error("ScriptExecutionCompleted not found; run tracking disabled"); return; }
+
+var handler = Delegate.CreateDelegate(completed!.EventHandlerType!, this,
+    GetType().GetMethod(nameof(OnScriptExecutionCompleted), BindingFlags.Instance | BindingFlags.NonPublic)!);
+add.Invoke(results, new object[] { handler });
+```
+
+- Subscribe once per query window (keep a weak table of windows already hooked) and remove the
+  handler with `GetRemoveMethod(true)` when the window closes, or the window is never collected.
+- Read `ExecutionResult` by reflection and **test bits, not names**. A script whose batch fails
+  reports `Success, Failure` (3), not `Failure`, so `ToString() == "Failure"` never matches. Use
+  `var r = Convert.ToInt32(e.GetType().GetProperty("ExecutionResult")!.GetValue(e));` and check
+  `(r & 2) != 0` for a failure and `(r & 4) != 0` for a cancel.
+- When the event fires, the grids are complete: every result set's storage holds all its rows
+  (300,000 rows tested). A cancelled run has no result sets; a failed one can have an empty one.
+- In SSMS 22 the event is raised on the UI thread, also for failed and cancelled runs. Anything
+  done in the handler therefore blocks SSMS: copy what is needed and hand slow work to a
+  background task. Catch everything in the handler.
+
+The example above was compiled against the template and run in SSMS 22 (22.200) against a local
+server for successful, failing and cancelled runs, a 300,000-row result, and removing the handler.
+
+### Results live in a temporary file
+
+Grid results are not held in memory. SSMS writes each result set to a temporary file
+(`%TEMP%\tmpXXXX.tmp`, about 20 MB for 300,000 short rows) and **deletes it as soon as the next
+execution in the same window starts**: the file is already gone when `Query.Execute` returns.
+
+To reach a result set's storage (all non-public except the interfaces):
+
+| Step | Member |
+| --- | --- |
+| Results control | `m_sqlResultsControl` (above) |
+| Grid tab | field `m_gridResultsPage`, type `GridResultsTabPage` |
+| One entry per result set | field `m_gridContainers` (declared on `GridResultsTabPage`), a list of `ResultSetAndGridContainer` |
+| The result set | property `QEResultSet` on each container |
+| Its storage | field `m_storage` on the result set, type `QEDiskDataStorage` |
+
+The storage implements public interfaces from `Microsoft.SqlServer.DataStorage.dll` (in
+`Common7\IDE`; reference it compile-only like the other SSMS assemblies): `IDataStorage`
+(`NumRows`, `NumColumns`, `GetColumnInfo`, `GetStorageView`) and `IDiskDataStorage`
+(`GetFileName`). Read cells through a view: `IStorageView view = storage.GetStorageView();`
+then `view.NumRows()` and `view.GetCellDataAsString(row, column)`.
+
+**The view opens the temporary file, and must be disposed** (`(view as IDisposable)?.Dispose()`,
+in a `finally`). If an extension holds a view open when the user runs the window again, SSMS
+cannot delete the file and stops with a modal error, and the new run does not start until the
+user clicks OK:
+
+```text
+The process cannot access the file 'C:\Users\<user>\AppData\Local\Temp\tmp8513.tmp' because it
+is being used by another process. (mscorlib)
+```
+
+Reading through a view and disposing it before the next run is safe: tested in SSMS 22, the file
+was deleted and no dialog appeared. Therefore:
+
+- Copy what the extension keeps (a history entry, a copy for another window) into its own
+  objects right after `ScriptExecutionCompleted`. A reference to SSMS's storage or view is not a
+  copy: the file behind it is deleted at the next run.
+- Never keep a view open for later, and never read the grid lazily from a UI that outlives the
+  run.
+
+Copying a large result set takes time and memory. Cap the rows and columns copied, and say so in
+the UI.
 
 ## Reacting to typing
 

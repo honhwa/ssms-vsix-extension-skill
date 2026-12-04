@@ -167,6 +167,8 @@ Remove it before building a release.
 | Installer: "already installed" | Same or lower version than the installed one | Increase the version, or uninstall first |
 | Installed, but no menu item | Command table not merged, or the button has no valid parent | Checklist in [commands-and-menus.md](commands-and-menus.md) |
 | Menu item appears; clicking does nothing, or "package did not load correctly" | The package threw during load | Activity log; usually a dependency that could not be loaded or an exception in `InitializeAsync` |
+| "Package did not load correctly" after deleting an extension's folder by hand | SSMS's cached configuration still lists the package | Close SSMS, run `SSMS.exe -updateConfiguration`, start it again |
+| Running a query shows "The process cannot access the file '...\Temp\tmpXXXX.tmp' because it is being used by another process" | The extension holds a storage view on the previous run's temporary results file | Dispose every `IStorageView` right after reading; see [query-editor.md](query-editor.md#results-live-in-a-temporary-file) |
 | `FileNotFoundException` / `FileLoadException` for a dependency at runtime | The dependency is not in the VSIX, or not on the probing path | Include it in the VSIX and add `[ProvideBindingPath]` to the package |
 | `MissingMethodException`, `TypeLoadException`, `InvalidCastException` between identical-looking types | The extension shipped its own copy of an assembly that SSMS or another extension already loaded | Remove it from the VSIX; compile against the host's copy only |
 | Worked, then broke after an SSMS update | An internal API changed, or a bundled assembly now conflicts | Rebuild against the updated SSMS; inspect the changed type with `inspect-ssms-type.ps1` |
@@ -176,8 +178,26 @@ Remove it before building a release.
 | SSMS freezes when a command runs | Slow work on the UI thread, or `.Result` / `.Wait()` on a task that needs the UI thread | Move the work off the UI thread; never block on async code, use `JoinableTaskFactory.Run` if a synchronous wait is unavoidable |
 | SSMS closes or shows an unhandled exception dialog | An exception escaped from a handler, timer or `async void` method | Catch at every entry point; route fire-and-forget work through `Background.Run` |
 
-When SSMS will not start properly because of an extension, uninstall it with `VSIXInstaller.exe
-/uninstall:<id>`, or delete its folder below `Extensions` while SSMS is closed.
+When SSMS will not start properly because of an extension:
+
+1. Close SSMS. Uninstall with `VSIXInstaller.exe /quiet /uninstall:<id>`. If the installer
+   cannot remove it, delete the extension's folder below `Extensions` (find it with the
+   `Get-ChildItem` command above).
+2. **After deleting a folder by hand, rebuild SSMS's configuration** before starting it:
+
+   ```powershell
+   & 'C:\Program Files\Microsoft SQL Server Management Studio 22\Release\Common7\IDE\SSMS.exe' -updateConfiguration
+   ```
+
+   It opens no window, exits by itself after a few seconds, and returns 0. Without it SSMS still
+   has the removed package registered in its cached configuration and shows "The '...' package
+   did not load correctly" at every startup. It does not heal itself: the activity log says the
+   extension "was removed from the hotload cache because it no longer exists on disk", and the
+   error still comes back on the next start.
+
+All the switches SSMS accepts are in [command-line.md](command-line.md). SSMS 22 has no `/safemode` switch (Visual Studio's way to start without extensions): `SSMS.exe
+/safemode` shows an "Invalid Command Line" dialog with the usage text and does not start. There is
+no way to start SSMS with a broken extension disabled; removing it is the only route.
 
 ## Continuous integration
 

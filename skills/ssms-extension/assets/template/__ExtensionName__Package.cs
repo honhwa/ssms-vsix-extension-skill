@@ -25,7 +25,9 @@ namespace __ExtensionName__;
 [ProvideAutoLoad(UIContextGuids80.NoSolution, PackageAutoLoadFlags.BackgroundLoad)]
 // #endif
 // #if ToolWindow
-[ProvideToolWindow(typeof(ToolWindow.MainToolWindow), Style = VsDockStyle.Tabbed, Orientation = ToolWindowOrientation.Right, DockedWidth = 360, DockedHeight = 480)]
+// Opens docked on the right, in the Properties window's place (Properties need not be open).
+// Without Window, a Tabbed window opens floating the first time.
+[ProvideToolWindow(typeof(ToolWindow.MainToolWindow), Style = VsDockStyle.Tabbed, Window = EnvDTE.Constants.vsWindowKindProperties)]
 // #endif
 // #if Options
 [ProvideOptionPage(typeof(Options.GeneralOptionsPage), PackageIds.DisplayName, "General", 0, 0, true)]

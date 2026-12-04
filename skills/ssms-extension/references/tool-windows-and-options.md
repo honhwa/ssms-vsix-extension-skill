@@ -33,15 +33,31 @@ public sealed class MainToolWindow : ToolWindowPane
 
 ```csharp
 [ProvideToolWindow(typeof(MainToolWindow), Style = VsDockStyle.Tabbed,
-    Orientation = ToolWindowOrientation.Right, DockedWidth = 360, DockedHeight = 480)]
+    Window = EnvDTE.Constants.vsWindowKindProperties)]
 ```
+
+A `Tabbed` or `Linked` window needs `Window` to dock on first open. Tested in SSMS 22.200, each
+registration shown for the first time:
+
+| Registration | Where it opened |
+| --- | --- |
+| `Tabbed`, no `Window` (any `Orientation`) | **Floating**, over Object Explorer |
+| `Tabbed`, `Window = EnvDTE.Constants.vsWindowKindProperties` | Docked on the right, in Properties' place, even though Properties was not open. The template's choice |
+| `Tabbed`, `Window = "{d114938f-591c-46cf-a785-500a82d97410}"` (Object Explorer) | A tab beside Object Explorer, which it then hides |
+| `Linked`, same `Window`, `Orientation = Bottom`, `DockedHeight = 300` | Docked below Object Explorer, both visible |
+| `Tabbed`, `Window = "{40ea2e6b-2121-4bb8-a43e-c83c04b51041}"` (Copilot Chat) | A tab beside Chat. Not every install shows Chat |
+
+`ToolWindowGuids80` has no Properties member; `EnvDTE.Constants.vsWindowKindProperties` is the
+Properties window's GUID, `{EEFA5220-E298-11D0-8F78-00A0C9110057}`. Find the GUID of any other
+window with UI Automation: its `ViewPresenter` element's AutomationId is `ST:0:0:{guid}`.
 
 | Setting | Effect |
 | --- | --- |
-| `Style = VsDockStyle.Tabbed` | Docked as a tab at the edge given by `Orientation`, the first time it is shown |
+| `Style = VsDockStyle.Tabbed` | A tab in the group of the window given by `Window` (table above) |
+| `Style = VsDockStyle.Linked` | Docked beside the window given by `Window`, on the side given by `Orientation` |
 | `Style = VsDockStyle.MDI` | Opens in the document area, like a query window. Suits wide content |
 | `Style = VsDockStyle.Float` | Floating window |
-| `Window = "{guid}"` | Dock next to an existing tool window, identified by its GUID |
+| `Window = "{guid}"` | The tool window to dock with, by GUID. With Properties it worked although Properties was not open; other closed windows are untested |
 | `MultiInstances = true` | Several instances, told apart by the `id` passed when showing |
 | `Transient = true` | Not reopened when SSMS restarts. Use it when the content cannot be restored, for example a window bound to one connection |
 
@@ -67,11 +83,71 @@ Points that cause trouble:
 - A window that follows the active query window needs to know when that changes. Polling on a
   `DispatcherTimer` is crude but robust; the event-based route is `IVsMonitorSelection` /
   `IVsSelectionEvents` (`SEID_DocumentFrame` changes).
+- **A hidden window is not necessarily a closed one.** See
+  [Telling a close from auto-hide](#telling-a-close-from-auto-hide) below.
 - XAML files in an SDK-style project with `UseWPF` are picked up automatically. The `x:Class`
   value must match the code-behind's namespace and class name.
 - Avoid third-party WPF control libraries where possible. A library that another extension also
   ships, in a different version, loads once for the whole process and breaks one of the two. If
   one is needed, add `[ProvideBindingPath]` to the package.
+
+### Telling a close from auto-hide
+
+A window that should stop work or free memory when the user closes it cannot go by
+`FRAMESHOW_Hidden` (0) alone: the same value arrives when the user pins the window to auto-hide
+and every time it slides out of view. Attach a listener to the frame and read the sequence of
+calls instead.
+
+```csharp
+public override void OnToolWindowCreated()
+{
+    base.OnToolWindowCreated();
+    ThreadHelper.ThrowIfNotOnUIThread();
+    ((IVsWindowFrame)Frame).SetProperty((int)__VSFPROPID.VSFPROPID_ViewHelper, new FrameNotifier(this));
+}
+
+internal sealed class FrameNotifier : IVsWindowFrameNotify3
+{
+    private readonly MainToolWindow _pane;
+    public FrameNotifier(MainToolWindow pane) => _pane = pane;
+
+    public int OnClose(ref uint pgrfSaveOptions)  { /* the user closed it: stop work */ return VSConstants.S_OK; }
+    public int OnShow(int fShow)                    { /* see the table */           return VSConstants.S_OK; }
+    public int OnMove(int x, int y, int w, int h)   => VSConstants.S_OK;
+    public int OnSize(int x, int y, int w, int h)   => VSConstants.S_OK;
+    public int OnDockableChange(int fDockable, int x, int y, int w, int h) => VSConstants.S_OK;
+}
+```
+
+`OnToolWindowCreated` runs once per pane, when it is first created. In SSMS no other component
+had set `VSFPROPID_ViewHelper` on the frame, so setting it replaces nothing.
+
+What the listener received in SSMS 22.200, with each action done through the real title-bar
+buttons:
+
+| Action | Calls, in order |
+| --- | --- |
+| Close: the X, Shift+Esc (`Window.CloseToolWindow`), or `frame.CloseFrame()` from code | `OnClose`, `OnShow(10 BeforeWinHidden)`, `OnShow(0 Hidden)` |
+| `frame.Hide()` from code | `OnShow(10)`, `OnShow(0)`, with **no** `OnClose` |
+| Pin to auto-hide | `OnShow(0)` while `frame.IsVisible()` still returns `S_OK` |
+| Auto-hidden window slides out (focus moved away) | `OnShow(0)`, `IsVisible()` still `S_OK` |
+| Auto-hidden window slides in (its tab clicked, or `Show()`) | `OnShow(9 AutoHideSlideBegin)`, `OnShow(11 AutoHideSlideEnd)`, `OnShow(1 WinShown)` |
+| Unpin (dock again), or show after a close | `OnShow(1 WinShown)` |
+| SSMS shuts down with the window open | `OnShow(10)`, `OnShow(0)`, `OnShow(7 WinClosed)`, then the pane's `OnClose()` override and `Dispose` |
+
+What follows from it:
+
+- **The user's close is `OnClose`**, not `FRAMESHOW_WinClosed` (7). Value 7 came only at SSMS
+  shutdown, and the listener's `OnClose` was not called then: release resources in the pane's
+  `Dispose` for that case.
+- **A closed window is only hidden.** Showing it again reused the same pane object, with the
+  listener still attached and no second `OnToolWindowCreated`. Restart work on `OnShow(1)`.
+- `OnShow(0)` with `IsVisible()` returning `S_OK` means auto-hide; with it returning anything
+  else the window is hidden or closed.
+- 9 and 11 arrive together at the start of a slide-in. A slide-out sends only 0.
+- Other values arrive too: 12 `WinActivated` (`__FRAMESHOW3`), 13 and 14 content got and lost
+  focus (`__FRAMESHOW4`, missing from the 17.14 SDK package's interop assembly). Ignore values
+  you do not handle rather than treating them as errors.
 
 ## Theming
 
